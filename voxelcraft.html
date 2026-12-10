@@ -313,7 +313,8 @@
       <div><b>Choose block</b> 1–9 or mouse wheel &nbsp;·&nbsp; <b>Chat</b> T &nbsp;·&nbsp; <b>Inventory</b> I</div>
       <div><b>Craft</b> C &nbsp;·&nbsp; <b>Upgrades</b> K &nbsp;·&nbsp; <b>Eat bread</b> H &nbsp;·&nbsp; <b>Goals</b> G</div>
       <div><b>View distance</b> [ and ] &nbsp;·&nbsp; <b>Pause</b> Esc &nbsp;·&nbsp; <b>Sound</b> M &nbsp;·&nbsp; <b>Map</b> N</div>
-      <div><b>Controller</b> Sticks move/look &nbsp;·&nbsp; A jump &nbsp;·&nbsp; RT mine &nbsp;·&nbsp; LT place</div>
+      <div><b>Controller</b> Sticks move/look &nbsp;·&nbsp; A jump &nbsp;·&nbsp; RT mine &nbsp;·&nbsp; LT place &nbsp;·&nbsp; LB/RB block</div>
+      <div>Y craft &nbsp;·&nbsp; X bag &nbsp;·&nbsp; R3 sneak &nbsp;·&nbsp; B close &nbsp;·&nbsp; Start play/pause &nbsp;·&nbsp; in menus the stick moves a pointer, A clicks</div>
     </div>
     <button id="playBtn" disabled>Loading…</button>
     <div id="loadMsg">Preparing world…</div>
@@ -471,7 +472,7 @@ const IS_TOUCH = ('ontouchstart' in window) ||
 if (IS_TOUCH) { CFG.renderDist = 6; document.body.classList.add('touch'); }
 const touchIn = { f: 0, s: 0, jump: false, sprint: false };
 // Bluetooth / USB controllers via the Gamepad API (filled by pollGamepad)
-const padIn = { f: 0, s: 0, jump: false, sprint: false };
+const padIn = { f: 0, s: 0, jump: false, sprint: false, crouch: false };
 
 // Smart-TV browsers (LG webOS, Samsung Tizen, Android/Google TV, Fire TV, HbbTV...)
 // have no mouse, so lighter defaults help, same as touch.
@@ -1614,7 +1615,7 @@ function updatePlayer(dt) {
     f = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0) + touchIn.f + padIn.f;
     s = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0) + touchIn.s + padIn.s;
   }
-  player.crouch = !!(keys.ControlLeft || keys.ControlRight) && !player.inWater;
+  player.crouch = !!(keys.ControlLeft || keys.ControlRight || (locked && padIn.crouch)) && !player.inWater;
   player.sprint = (!!(keys.ShiftLeft || keys.ShiftRight) || touchIn.sprint || padIn.sprint)
     && f > 0 && !player.crouch;
   const speed = (player.inWater ? 2.6 : player.crouch ? 1.7 : player.sprint ? 7.0 : 4.4)
@@ -2319,6 +2320,16 @@ function makeAvatar(skinIx, name) {
   return g;
 }
 
+/* Single-player mode. build.js flips this to true when it writes
+   voxelcraft-singleplayer.html, so both games share one source file.
+   Solo play skips sign-in and keeps the world and the bag in this
+   browser's localStorage instead of Firebase. */
+const SOLO = false;
+const SoloSave = {
+  get(k) { try { return JSON.parse(localStorage.getItem('owencraft_solo_' + k)); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem('owencraft_solo_' + k, JSON.stringify(v)); } catch (e) {} },
+};
+
 const Net = {
   auth: null, db: null, user: null,
   joined: false, name: '', skin: 0,
@@ -2328,6 +2339,7 @@ const Net = {
   configured() { return !/PASTE|__/.test(String(FIREBASE_CONFIG.apiKey)); },
 
   init() {
+    if (SOLO) { this.startSolo(); return true; }
     if (!this.configured()) return false;
     const app = initializeApp(FIREBASE_CONFIG);
     this.auth = getAuth(app);
@@ -2407,6 +2419,31 @@ const Net = {
       .catch(() => {});
   },
 
+  /** Single-player: no sign-in, saved edits and bag come from localStorage. */
+  startSolo() {
+    this.user = { uid: 'solo' };
+    this.name = 'Player'; this.joined = true;
+    this.joinedAt = performance.now();
+    this.soloEdits = SoloSave.get('edits') || {};
+    for (const key in this.soloEdits) this.onEdits(key, this.soloEdits[key]);
+    Goals.pick();                                      // today's goals first, so saved progress lands on them
+    const v = SoloSave.get('inv');
+    Inv.load(v);
+    if (!v) {                                          // first ever visit
+      Inv.addItem('Planks', 8);
+      Inv.addItem('Bread', 2);
+      Chat.system('🎁 Starter kit: 8 Planks + 2 Bread (press I to see your bag)');
+    }
+    document.getElementById('signoutBtn').style.display = 'none';
+    showPhase('game');
+  },
+
+  soloEdits: null, soloSaveT: 0,
+  saveSoloEdits() {
+    clearTimeout(this.soloSaveT);                      // batch rapid digging into one write
+    this.soloSaveT = setTimeout(() => SoloSave.set('edits', this.soloEdits), 1500);
+  },
+
   onPlayer(uid, d) {
     if (!d || uid === this.user.uid) return;
     let r = this.remote.get(uid);
@@ -2437,7 +2474,7 @@ const Net = {
 
   /** Broadcast own position ~8x/s while moving, heartbeat every 3 s. */
   sendState(now) {
-    if (!this.joined || !spawned) return;
+    if (SOLO || !this.joined || !spawned) return;
     if (now - this.lastSent < 120) return;
     const p = player.pos;
     const st = p.x.toFixed(2) + ',' + p.y.toFixed(2) + ',' + p.z.toFixed(2) + ',' + player.yaw.toFixed(2);
@@ -2457,6 +2494,12 @@ const Net = {
     if (!this.joined) return;
     const cx = wx >> 4, cz = wz >> 4;
     const idx = ((((wx & 15) << 4) | (wz & 15)) << 8) + y;
+    if (SOLO) {
+      const key = cx + '_' + cz;
+      (this.soloEdits[key] || (this.soloEdits[key] = {}))[idx] = id;
+      this.saveSoloEdits();
+      return;
+    }
     update(ref(this.db, 'world/edits/' + cx + '_' + cz), { [idx]: id });
   },
 
@@ -2484,6 +2527,7 @@ const Net = {
 
   sendChat(text) {
     if (!this.joined || !text) return;
+    if (SOLO) { Chat.add({ name: this.name, text: String(text).slice(0, 200), ts: Date.now() }); return; }
     push(ref(this.db, 'arena/chat'),
       { uid: this.user.uid, name: this.name, text: String(text).slice(0, 200), ts: Date.now() });
   },
@@ -3056,9 +3100,10 @@ const Inv = {
     if (!this.dirty || !Net.joined || now - this.lastSave < 4000) return;
     this.lastSave = now;
     this.dirty = false;
-    update(ref(Net.db, 'players/' + Net.user.uid + '/inv'),
-      { items: this.items, picked: this.picked, xp: this.xp, up: this.up,
-        goalDate: Goals.dateKey, goalsProgress: Goals.goals.map(g => g.progress) });
+    const data = { items: this.items, picked: this.picked, xp: this.xp, up: this.up,
+      goalDate: Goals.dateKey, goalsProgress: Goals.goals.map(g => g.progress) };
+    if (SOLO) SoloSave.set('inv', data);
+    else update(ref(Net.db, 'players/' + Net.user.uid + '/inv'), data);
   },
 };
 
@@ -3873,11 +3918,89 @@ if (IS_TOUCH) {
 }
 
 /* ------------- gamepad (Bluetooth / USB controllers) -------------- */
-// Standard mapping: left stick move, right stick look, A(0) jump,
-// B(1)/L3(10) sprint, RT(7) mine, LT(6) place, LB/RB(4/5) hotbar, Start(9) pause.
+// Standard mapping (Xbox names; PlayStation is the same layout):
+//   playing: left stick move, right stick look, A jump, B/L3 sprint, R3 sneak on/off,
+//            RT mine (hold), LT place, LB/RB or D-pad left/right hotbar,
+//            Y crafting, X bag, View/Select goals, D-pad up upgrades, D-pad down eat bread,
+//            Start pause.
+//   menus:   stick or D-pad moves an on-screen cursor, A clicks, X right-clicks
+//            (takes an item back out of a crafting square), right stick scrolls,
+//            B closes, Start plays.
 let padIndex = null;
 const padPrev = {};
 let padBreakT = 0;
+
+/** On-screen arrow the controller drives whenever a menu or the start screen is up. */
+const PadCursor = {
+  el: null, x: innerWidth / 2, y: innerHeight / 2, hot: null, shown: false,
+  init() {
+    if (this.el) return;
+    const st = document.createElement('style');
+    st.textContent =
+      '#padCursor{position:fixed;left:0;top:0;width:26px;height:26px;z-index:60;pointer-events:none;' +
+      'display:none;filter:drop-shadow(0 1px 2px rgba(0,0,0,.7));' +
+      'background:url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 26 26%27%3E' +
+      '%3Cpath d=%27M3 2l17 11-7.5 1.2 4.3 8.3-3 1.5-4.3-8.4L3 21z%27 fill=%27%23fff%27 stroke=%27%23000%27 stroke-width=%271.6%27/%3E%3C/svg%3E") no-repeat}' +
+      '.padhot{outline:3px solid #ffd76e !important;outline-offset:1px;}';
+    document.head.appendChild(st);
+    this.el = document.createElement('div');
+    this.el.id = 'padCursor';
+    document.body.appendChild(this.el);
+  },
+  show(on) {
+    if (on === this.shown) return;
+    this.init();
+    this.shown = on;
+    this.el.style.display = on ? 'block' : 'none';
+    if (!on) this.setHot(null);
+  },
+  move(dx, dy) {
+    this.x = clampf(this.x + dx, 0, innerWidth - 2);
+    this.y = clampf(this.y + dy, 0, innerHeight - 2);
+    this.el.style.transform = 'translate(' + (this.x - 3) + 'px,' + (this.y - 2) + 'px)';
+    this.setHot(this.pick());
+  },
+  /** The clickable thing under the arrow (a button, slot, recipe row, card...). */
+  pick() {
+    const t = document.elementFromPoint(this.x, this.y);
+    if (!t || t === renderer.domElement) return null;
+    return t.closest('button,a,input,select,label,.islot,.cres,.rrow,.charCard') || t;
+  },
+  setHot(h) {
+    if (h === this.hot) return;
+    if (this.hot) {
+      this.hot.classList.remove('padhot');
+      this.hot.dispatchEvent(new MouseEvent('mouseleave'));     // hides item tooltips
+    }
+    this.hot = h;
+    if (h && h !== document.body && h !== document.documentElement && !h.id.match(/^(overlay|hud)$/)) {
+      h.classList.add('padhot');
+      h.dispatchEvent(new MouseEvent('mouseenter'));            // shows item tooltips
+    }
+  },
+  click(right) {
+    const h = this.pick();
+    if (!h) return;
+    const o = { bubbles: true, cancelable: true, clientX: this.x, clientY: this.y, button: right ? 2 : 0 };
+    if (right) { h.dispatchEvent(new MouseEvent('contextmenu', o)); return; }
+    if (h === elPlay) manualLock = true;          // controller play: no mouse to lock
+    if (h.tagName === 'INPUT' || h.tagName === 'SELECT') h.focus();
+    h.click();
+    SND.tick();
+    setTimeout(() => this.setHot(this.pick()), 0);  // the menu may have redrawn
+  },
+  /** Right stick scrolls whatever list is under the arrow. */
+  scroll(dy) {
+    let n = document.elementFromPoint(this.x, this.y);
+    while (n && n !== document.body) {
+      if (n.scrollHeight > n.clientHeight + 2 && /(auto|scroll)/.test(getComputedStyle(n).overflowY)) {
+        n.scrollTop += dy;
+        return;
+      }
+      n = n.parentElement;
+    }
+  },
+};
 
 window.addEventListener('gamepadconnected', e => {
   if (padIndex === null) {
@@ -3889,10 +4012,19 @@ window.addEventListener('gamepaddisconnected', e => {
   if (e.gamepad.index === padIndex) {
     padIndex = null;
     padIn.f = padIn.s = 0;
-    padIn.jump = padIn.sprint = false;
+    padIn.jump = padIn.sprint = padIn.crouch = false;
+    PadCursor.show(false);
     Chat.system('Controller disconnected');
   }
 });
+
+/** Close whichever menu is open (B button). */
+function padCloseMenu() {
+  manualLock = true;                              // keep playing without asking for the mouse
+  if (Craft.open) Craft.close();
+  else if (Up.open) Up.toggle();
+  else if (Goals.panelOpen) Goals.toggle();
+}
 
 function pollGamepad(dt) {
   if (padIndex === null) return;
@@ -3900,32 +4032,74 @@ function pollGamepad(dt) {
   if (!gp) return;
   const dz = v => (Math.abs(v) < 0.16 ? 0 : v);                  // stick deadzone
   const btn = i => !!(gp.buttons[i] && gp.buttons[i].pressed);
-  const edge = i => { const now = btn(i), was = !!padPrev[i]; padPrev[i] = now; return now && !was; };
+  const edges = {};
+  for (let i = 0; i < gp.buttons.length; i++) {
+    const now = btn(i);
+    edges[i] = now && !padPrev[i];
+    padPrev[i] = now;
+  }
+  const edge = i => !!edges[i];
 
-  padIn.f = -dz(gp.axes[1] || 0);
-  padIn.s = dz(gp.axes[0] || 0);
+  const lx0 = dz(gp.axes[0] || 0), ly0 = dz(gp.axes[1] || 0);
+  const rx = dz(gp.axes[2] || 0), ry = dz(gp.axes[3] || 0);
+  const menu = Craft.open || Up.open || Goals.panelOpen;
+  const startScreen = !locked;
+  const cursorMode = (menu || startScreen) && !Chat.open;
+  PadCursor.show(cursorMode);
+
+  if (cursorMode) {
+    padIn.f = padIn.s = 0;
+    padIn.jump = padIn.sprint = false;
+    // stick: smooth, faster the further you push; D-pad: steady
+    const sp = Math.max(innerWidth, innerHeight) * 0.9 * dt;
+    let dx = lx0 * Math.abs(lx0) * sp * 1.4, dy = ly0 * Math.abs(ly0) * sp * 1.4;
+    if (btn(14)) dx -= sp * 0.6;
+    if (btn(15)) dx += sp * 0.6;
+    if (btn(12)) dy -= sp * 0.6;
+    if (btn(13)) dy += sp * 0.6;
+    if (dx || dy || !PadCursor.hot) PadCursor.move(dx, dy);
+    if (ry) PadCursor.scroll(ry * 900 * dt);
+    if (edge(0)) PadCursor.click(false);
+    if (edge(2)) PadCursor.click(true);
+    if (menu && edge(1)) padCloseMenu();
+    if (Craft.open && edge(3)) padCloseMenu();     // Y toggles crafting, like C
+    if (startScreen && edge(9) && elPlay.offsetParent && !elPlay.disabled) {
+      manualLock = true;
+      elPlay.click();
+    }
+    return;
+  }
+
+  padIn.f = -ly0;
+  padIn.s = lx0;
   padIn.jump = btn(0);
   padIn.sprint = btn(10) || btn(1);
 
-  const placeEdge = edge(6), prevHot = edge(4), nextHot = edge(5), pauseEdge = edge(9);
-
   if (locked && !Chat.open) {
     // squared response curve on the right stick = fine aiming near centre
-    const lx = dz(gp.axes[2] || 0), ly = dz(gp.axes[3] || 0);
-    player.yaw -= lx * Math.abs(lx) * 3.4 * dt;
-    player.pitch = clampf(player.pitch - ly * Math.abs(ly) * 2.6 * dt, -1.55, 1.55);
+    player.yaw -= rx * Math.abs(rx) * 3.4 * dt;
+    player.pitch = clampf(player.pitch - ry * Math.abs(ry) * 2.6 * dt, -1.55, 1.55);
 
     if (btn(7)) {                                               // hold RT to keep mining
       padBreakT -= dt;
       if (padBreakT <= 0) { doBreak(); padBreakT = 0.3; }
     } else padBreakT = 0;
-    if (placeEdge) doPlace();
-    if (prevHot) setHotbarSel(hotbarSel - 1);
-    if (nextHot) setHotbarSel(hotbarSel + 1);
-  }
-  if (pauseEdge && locked) {
-    if (manualLock) setPlaying(false);
-    else document.exitPointerLock();
+    if (edge(6)) doPlace();
+    if (edge(4) || edge(14)) setHotbarSel(hotbarSel - 1);
+    if (edge(5) || edge(15)) setHotbarSel(hotbarSel + 1);
+    if (edge(11)) {
+      padIn.crouch = !padIn.crouch;
+      Chat.system(padIn.crouch ? 'Sneaking (press the right stick again to stop)' : 'Stopped sneaking');
+    }
+    if (edge(3)) Craft.toggle();
+    if (edge(2)) Inv.toggle();
+    if (edge(8)) Goals.toggle();
+    if (edge(12)) Up.toggle();
+    if (edge(13)) Inv.eatBread();
+    if (edge(9)) {
+      if (manualLock) setPlaying(false);
+      else document.exitPointerLock();
+    }
   }
 }
 
@@ -4077,7 +4251,7 @@ function updateHud() {
 function updatePlayerList() {
   elPlayers.textContent = '';
   const title = document.createElement('b');
-  title.textContent = 'Arena — ' + (Net.remote.size + (Net.joined ? 1 : 0)) + ' online';
+  title.textContent = SOLO ? 'Single player' : 'Arena — ' + (Net.remote.size + (Net.joined ? 1 : 0)) + ' online';
   elPlayers.appendChild(title);
   const row = (name, biome, dist, me) => {
     const div = document.createElement('div');
