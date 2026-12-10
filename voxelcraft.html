@@ -204,15 +204,46 @@
   #goalMenu { color:#ffd76e; }
 
   /* ---------- crafting, upgrades, health ---------- */
-  #craft, #upshop { position:absolute; left:10px; top:128px; display:none;
+  #upshop { position:absolute; left:10px; top:128px; display:none;
     background:rgba(8,12,20,.78); color:#e8f0fa; font:13px/1.8 Consolas, monospace;
     padding:10px 14px; border-radius:8px; min-width:250px; }
-  #craft b, #upshop b { color:#ffd76e; }
+  #upshop b { color:#ffd76e; }
+  #craft { --slot:40px; position:absolute; left:50%; top:50%; transform:translate(-50%,-50%);
+    display:none; z-index:12; pointer-events:auto; user-select:none;
+    background:rgba(10,15,24,.94); color:#e8f0fa; font:13px/1.6 Consolas, monospace;
+    padding:12px 16px 10px; border-radius:10px; border:1px solid #33425c;
+    box-shadow:0 8px 30px rgba(0,0,0,.55); max-height:94vh; overflow:auto;
+    width:calc(var(--slot) * 9 + 32px + 32px); box-sizing:content-box; }
+  #craft > b { color:#ffd76e; display:block; margin-bottom:8px; }
+  #craft .islot { width:var(--slot); height:var(--slot); }
+  #craft .islot.filled, #craft .islot.cell { cursor:pointer; }
+  #craft .islot.held { border-color:#ffd76e; box-shadow:0 0 8px rgba(255,215,110,.7); }
+  #craft .ico { font-size:20px; line-height:1; pointer-events:none; }
+  #craft .ico.blk { width:28px; height:28px; image-rendering:pixelated; }
+  #craft .rrow .ico { font-size:14px; vertical-align:-2px; }
+  #craft .rrow .ico.blk { width:14px; height:14px; }
+  .ctop { display:flex; align-items:center; gap:12px; margin-bottom:10px; }
+  .cgrid { display:grid; gap:4px; grid-auto-rows:var(--slot); }
+  .carrow { font-size:26px; color:#8fa4bd; }
+  .cres { width:calc(var(--slot) * 1.3) !important; height:calc(var(--slot) * 1.3) !important; }
+  .cres.ready { border-color:#8fd15f; box-shadow:0 0 10px rgba(143,209,95,.6); cursor:pointer; }
+  .cbook { flex:1; min-width:0; white-space:nowrap; margin-left:6px; padding-left:12px; border-left:1px solid #2c3a52; font-size:12px;
+    line-height:1.55; max-height:calc(var(--slot) * 3.6); overflow:auto; }
+  .cbag { display:grid; grid-template-columns:repeat(9, var(--slot)); grid-auto-rows:var(--slot); gap:4px; }
+  .chot { margin-top:10px; }
+  .chint { margin-top:8px; font-size:12px; }
+  @media (max-width:700px) {
+    #craft { --slot:30px; padding:10px; max-width:92vw; }
+    #craft .ico.blk { width:20px; height:20px; }
+    #craft .ico { font-size:15px; }
+    .ctop { flex-wrap:wrap; }
+    .cbook { margin-left:0; border-left:0; padding-left:0; max-height:none; }
+  }
   .rrow { cursor:pointer; pointer-events:auto; border-radius:4px; padding:0 4px; }
   .rrow:hover { background:rgba(255,255,255,.1); }
   .rrow.no { color:#8fa4bd; }
   .rrow .k { color:#7fd4ff; }
-  body.touch #craft, body.touch #upshop { top:226px; left:64px; }
+  body.touch #upshop { top:226px; left:64px; }
   #btnCraft { left:10px; top:226px; }
   #btnUp    { left:10px; top:280px; }
   #btnGoals { left:10px; top:334px; }
@@ -1527,6 +1558,11 @@ let spawned = false;
 
 window.addEventListener('keydown', e => {
   if (Chat.open) return;                    // typing in chat, not playing
+  if (Craft.open) {                         // crafting screen open: C/Esc close, digits pick a recipe
+    if (e.code === 'Escape' || e.code === 'KeyC' || e.code === 'KeyE') { e.preventDefault(); Craft.close(); }
+    else if (e.code.startsWith('Digit')) Craft.useRecipe((e.code === 'Digit0' ? 10 : +e.code.slice(5)) - 1);
+    return;
+  }
   if (locked && (e.code === 'KeyT' || e.code === 'Enter')) {
     e.preventDefault();
     Chat.openBox();
@@ -1537,8 +1573,7 @@ window.addEventListener('keydown', e => {
   if (e.code.startsWith('Digit')) {
     const n = e.code === 'Digit0' ? 10 : +e.code.slice(5);
     if (n >= 1 && n <= 10) {
-      if (Craft.open) Craft.make(n - 1);      // digits drive the open panel
-      else if (Up.open) Up.buy(n - 1);
+      if (Up.open) Up.buy(n - 1);             // digits drive the open panel
       else setHotbarSel(n - 1);
     }
   }
@@ -1559,7 +1594,7 @@ window.addEventListener('keyup', e => { keys[KEYALIAS[e.code] || e.code] = false
 window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
 
 document.addEventListener('mousemove', e => {
-  if (!locked) return;
+  if (!locked || Craft.open) return;
   player.yaw -= e.movementX * 0.0023;
   player.pitch = clampf(player.pitch - e.movementY * 0.0023, -1.55, 1.55);
 });
@@ -1737,9 +1772,13 @@ function doPlaceTorch(hit) {
 
 /** Place the held block against the face under the crosshair. */
 function doPlace() {
-  if (!locked || Chat.open) return;
+  if (!locked || Chat.open || Craft.open) return;
   const hit = raycast(reachDist());
   if (!hit) return;
+  if (ChunkManager.getBlock(hit.x, hit.y, hit.z) === B.CRAFTING && !player.crouch) {
+    Craft.openUI(true);
+    return;
+  }
   const id = HOTBAR[hotbarSel];
   if (id === B.TORCH) { doPlaceTorch(hit); return; }
   const px = hit.x + hit.nx, py = hit.y + hit.ny, pz = hit.z + hit.nz;
@@ -1765,6 +1804,7 @@ function doPlace() {
 }
 
 window.addEventListener('mousedown', e => {
+  if (Craft.open) return;
   // Playing in fallback mode on a real mouse: this click grabs the pointer
   // (hides the cursor) instead of breaking a block.
   if (locked && manualLock && CAN_LOCK && e.target === renderer.domElement &&
@@ -3213,28 +3253,110 @@ const Health = {
   },
 };
 
+/* ---------------- crafting screen: fill a grid from your bag ---------------- */
+// Each pattern row is a string, one letter per grid square, '.' = empty.
+// Anything 3 squares wide or tall only fits the 3x3 grid of a Crafting Table;
+// the 2x2 grid is always available. Shapeless recipes just need the items
+// anywhere in the grid.
 const RECIPES = [
-  { out: 'Planks', n: 4, cost: { 'Oak Log': 1 } },
-  { out: 'Planks', n: 4, cost: { 'Pine Log': 1 } },
-  { out: 'Crafting Table', n: 1, cost: { 'Planks': 4 } },
-  { out: 'Bread', n: 1, cost: { 'Wheat': 3 } },
-  { out: 'Iron Pickaxe', n: 1, cost: { 'Stone': 3, 'Planks': 2 }, table: true },
-  { out: 'Iron Shovel', n: 1, cost: { 'Cobblestone': 3, 'Planks': 2 }, table: true },
-  { out: 'Golden Axe', n: 1, cost: { 'Sandstone': 3, 'Planks': 2 }, table: true },
-  { out: 'Emerald Sword', n: 1, cost: { 'Ice': 2, 'Stone': 2, 'Planks': 1 }, table: true },
-  { out: 'Torch', n: 4, cost: { 'Planks': 1 } },
+  { out: 'Planks', n: 4, shapeless: { 'Oak Log': 1 } },
+  { out: 'Planks', n: 4, shapeless: { 'Pine Log': 1 } },
+  { out: 'Crafting Table', n: 1, rows: ['PP', 'PP'], key: { P: 'Planks' } },
+  { out: 'Torch', n: 4, rows: ['P', 'P'], key: { P: 'Planks' } },
+  { out: 'Bread', n: 1, shapeless: { 'Wheat': 3 } },
+  { out: 'Iron Pickaxe', n: 1, rows: ['SSS', '.P.', '.P.'], key: { S: 'Stone', P: 'Planks' } },
+  { out: 'Iron Shovel', n: 1, rows: ['.C.', 'CPC', '.P.'], key: { C: 'Cobblestone', P: 'Planks' } },
+  { out: 'Golden Axe', n: 1, rows: ['DD.', 'DP.', '.P.'], key: { D: 'Sandstone', P: 'Planks' } },
+  { out: 'Emerald Sword', n: 1, rows: ['.I.', 'SIS', '.P.'], key: { I: 'Ice', S: 'Stone', P: 'Planks' } },
 ];
+for (const r of RECIPES) {                       // size + total item counts, worked out once
+  if (r.shapeless) {
+    r.need = { ...r.shapeless };
+    const total = Object.values(r.need).reduce((a, b) => a + b, 0);
+    r.w = r.h = total > 4 ? 3 : (total > 1 ? 2 : 1);
+  } else {
+    // trim empty edge rows/columns so the size is the real shape
+    let rows = r.rows.map(s => s.padEnd(Math.max(...r.rows.map(t => t.length)), '.'));
+    while (rows.length && /^\.*$/.test(rows[0])) rows.shift();
+    while (rows.length && /^\.*$/.test(rows[rows.length - 1])) rows.pop();
+    while (rows[0].length && rows.every(s => s[0] === '.')) rows = rows.map(s => s.slice(1));
+    while (rows[0].length && rows.every(s => s[s.length - 1] === '.')) rows = rows.map(s => s.slice(0, -1));
+    r.rows = rows;
+    r.h = r.rows.length; r.w = r.rows[0].length;
+    r.need = {};
+    for (const row of r.rows) for (const ch of row)
+      if (ch !== '.') r.need[r.key[ch]] = (r.need[r.key[ch]] || 0) + 1;
+  }
+}
+
+/** Which recipe (if any) the items in the grid make right now. */
+function matchRecipe(grid, size) {
+  const filled = [];
+  for (let i = 0; i < grid.length; i++) if (grid[i]) filled.push([i % size, (i / size) | 0, grid[i]]);
+  if (!filled.length) return null;
+  const tally = {};
+  for (const f of filled) tally[f[2]] = (tally[f[2]] || 0) + 1;
+  const x0 = Math.min(...filled.map(f => f[0])), x1 = Math.max(...filled.map(f => f[0]));
+  const y0 = Math.min(...filled.map(f => f[1])), y1 = Math.max(...filled.map(f => f[1]));
+  const w = x1 - x0 + 1, h = y1 - y0 + 1;
+  for (const r of RECIPES) {
+    if (r.shapeless) {
+      const ks = Object.keys(r.need);
+      if (Object.keys(tally).length === ks.length && ks.every(k => tally[k] === r.need[k])) return r;
+      continue;
+    }
+    if (r.w !== w || r.h !== h) continue;
+    for (const mirror of [false, true]) {          // a pattern works either way round
+      let ok = true;
+      for (let y = 0; y < h && ok; y++) for (let x = 0; x < w && ok; x++) {
+        const ch = (r.rows[y][mirror ? w - 1 - x : x]) || '.';
+        const want = ch === '.' ? null : r.key[ch];
+        if ((grid[(y0 + y) * size + x0 + x] || null) !== want) ok = false;
+      }
+      if (ok) return r;
+    }
+  }
+  return null;
+}
+
+// Item icons: blocks use their side texture from the atlas, other items an emoji.
+const _iconURL = new Map();
+function blockIdOf(name) {
+  const id = BLOCK_NAMES.indexOf(name);
+  return id > 0 && name !== 'Torch' ? id : -1;
+}
+function itemIcon(name) {
+  const id = blockIdOf(name);
+  if (id < 0) {
+    const s = document.createElement('span');
+    s.className = 'ico';
+    s.textContent = TOOL_DEFS[name] ? TOOL_DEFS[name].e : (ITEM_EMOJI[name] || '▪');
+    return s;
+  }
+  let url = _iconURL.get(id);
+  if (!url) {
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = 16;
+    const ctx = cv.getContext('2d');
+    const img = ctx.createImageData(16, 16);
+    const layer = FACELAYER[id * 6];
+    for (let r = 0; r < 16; r++)
+      img.data.set(atlasData.subarray((layer * 16 + 15 - r) * 64, (layer * 16 + 16 - r) * 64), r * 64);
+    ctx.putImageData(img, 0, 0);
+    url = cv.toDataURL();
+    _iconURL.set(id, url);
+  }
+  const im = document.createElement('img');
+  im.className = 'ico blk';
+  im.src = url;
+  im.alt = name;
+  return im;
+}
 
 const Craft = {
-  open: false,
+  open: false, size: 2, grid: [], held: null, atTable: false,
 
-  toggle() {
-    this.open = !this.open;
-    if (this.open) { Inv.open && Inv.toggle(); Up.open && Up.toggle(); Goals.panelOpen && Goals.toggle(); this.render(); }
-    elCraft.style.display = this.open ? 'block' : 'none';
-  },
-
-  /** Advanced recipes need a crafting table within 4 blocks. */
+  /** A crafting table within 4 blocks counts as "at a table". */
   nearTable() {
     const px = Math.floor(player.pos.x), py = Math.floor(player.pos.y), pz = Math.floor(player.pos.z);
     for (let dx = -4; dx <= 4; dx++) for (let dy = -2; dy <= 3; dy++) for (let dz = -4; dz <= 4; dz++)
@@ -3242,45 +3364,216 @@ const Craft = {
     return false;
   },
 
-  canMake(r, near) {
-    if (r.table && !near) return false;
-    for (const k in r.cost) if (Inv.count(k) < r.cost[k]) return false;
-    return true;
+  toggle() { this.open ? this.close() : this.openUI(false); },
+
+  /** Opens the crafting screen; 3x3 at a table, 2x2 anywhere else. */
+  openUI(atTable) {
+    if (this.open) return;
+    Inv.open && Inv.toggle(); Up.open && Up.toggle(); Goals.panelOpen && Goals.toggle();
+    this.atTable = !!atTable || this.nearTable();
+    this.size = this.atTable ? 3 : 2;
+    this.grid = new Array(this.size * this.size).fill(null);
+    this.held = null;
+    this.open = true;
+    for (const k in keys) keys[k] = false;          // stop walking
+    if (document.pointerLockElement) document.exitPointerLock();   // free the mouse to click
+    elCraft.style.display = 'block';
+    this.render();
   },
 
-  make(i) {
-    const r = RECIPES[i];
+  close() {
+    if (!this.open) return;
+    this.clearGrid();
+    this.open = false;
+    this.held = null;
+    elCraft.style.display = 'none';
+    hideInvTip();
+    if (locked && !manualLock) {                    // take the mouse back for playing
+      try { const p = renderer.domElement.requestPointerLock(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+      setTimeout(() => {
+        if (!this.open && !manualLock && document.pointerLockElement !== renderer.domElement) setPlaying(false);
+      }, 1200);
+    }
+  },
+
+  /** Puts everything in the grid back in the bag. */
+  clearGrid() {
+    for (let i = 0; i < this.grid.length; i++)
+      if (this.grid[i]) { Inv.addItem(this.grid[i], 1); this.grid[i] = null; }
+  },
+
+  pickFromBag(name) {
+    this.held = this.held === name ? null : name;
+    this.render();
+  },
+
+  clickCell(i, rightClick) {
+    const cur = this.grid[i];
+    if (cur && (rightClick || !this.held || this.held === cur)) {   // take it back
+      Inv.addItem(cur, 1);
+      this.grid[i] = null;
+      SND.tick();
+    } else if (this.held && !rightClick) {
+      if (Inv.count(this.held) < 1) { this.held = null; this.render(); return; }
+      if (cur) Inv.addItem(cur, 1);                 // swap out what was there
+      Inv.addItem(this.held, -1);
+      this.grid[i] = this.held;
+      if (Inv.count(this.held) < 1) this.held = null;
+      SND.tick();
+    }
+    this.render();
+  },
+
+  craftResult() {
+    const r = matchRecipe(this.grid, this.size);
     if (!r) return;
-    const near = this.nearTable();
-    if (r.table && !near) { Chat.system('Stand near a Crafting Table for that (village houses have one)'); return; }
-    if (!this.canMake(r, near)) { Chat.system('Missing materials for ' + r.out); return; }
-    for (const k in r.cost) Inv.addItem(k, -r.cost[k]);
+    const pattern = this.grid.slice();
+    this.grid.fill(null);                           // ingredients were taken from the bag already
     Inv.addItem(r.out, r.n);
     SND.burst(0.3, 0.1, 600);
     SND.tone(0.2, 0.1, 520, 660, 'triangle', 0.08);
     Chat.system('🛠️ Crafted ' + r.out + (r.n > 1 ? ' ×' + r.n : ''));
-    if (this.open) this.render();
+    // refill the same pattern if there's enough left, so you can craft again in one click
+    const tally = {};
+    for (const n of pattern) if (n) tally[n] = (tally[n] || 0) + 1;
+    if (Object.keys(tally).every(k => Inv.count(k) >= tally[k]))
+      pattern.forEach((n, i) => { if (n) { Inv.addItem(n, -1); this.grid[i] = n; } });
+    this.render();
+  },
+
+  /** Recipe list / number keys: lay a recipe out in the grid for you. */
+  useRecipe(i) {
+    const r = RECIPES[i];
+    if (!r) return;
+    if (r.w > this.size || r.h > this.size) {
+      Chat.system(r.out + ' needs a Crafting Table — right-click one (village houses have one)');
+      return;
+    }
+    this.clearGrid();
+    const missing = Object.keys(r.need).filter(k => Inv.count(k) < r.need[k]);
+    if (missing.length) {
+      Chat.system('Missing ' + missing.map(k => (r.need[k] - Inv.count(k)) + ' ' + k).join(', ') + ' for ' + r.out);
+      this.render();
+      return;
+    }
+    if (r.shapeless) {
+      let c = 0;
+      for (const k in r.need) for (let j = 0; j < r.need[k]; j++) {
+        Inv.addItem(k, -1);
+        this.grid[c++] = k;
+      }
+    } else {
+      for (let y = 0; y < r.h; y++) for (let x = 0; x < r.w; x++) {
+        const ch = r.rows[y][x] || '.';
+        if (ch === '.') continue;
+        Inv.addItem(r.key[ch], -1);
+        this.grid[y * this.size + x] = r.key[ch];
+      }
+    }
+    SND.tick();
+    this.render();
+  },
+
+  canMake(r) {
+    if (r.w > this.size || r.h > this.size) return false;
+    const inGrid = {};
+    for (const n of this.grid) if (n) inGrid[n] = (inGrid[n] || 0) + 1;
+    return Object.keys(r.need).every(k => Inv.count(k) + (inGrid[k] || 0) >= r.need[k]);
+  },
+
+  slot(name, count, cls) {
+    const d = document.createElement('div');
+    d.className = 'islot' + (name ? ' filled' : '') + (cls ? ' ' + cls : '');
+    if (name) {
+      d.appendChild(itemIcon(name));
+      if (count > 1) {
+        const c = document.createElement('span');
+        c.className = 'cnt';
+        c.textContent = count > 99 ? '99+' : count;
+        d.appendChild(c);
+      }
+      d.addEventListener('mouseenter', () => showInvTip(d, name, count));
+      d.addEventListener('mouseleave', hideInvTip);
+    }
+    return d;
   },
 
   render() {
+    if (!this.open) return;
+    hideInvTip();
     elCraft.textContent = '';
     const title = document.createElement('b');
-    const near = this.nearTable();
-    title.textContent = '🛠️ Crafting' + (near ? ' (table nearby ✓)' : '');
+    title.textContent = this.atTable ? '🛠️ Crafting Table' : '🛠️ Crafting';
     elCraft.appendChild(title);
-    RECIPES.forEach((r, i) => {
-      const d = document.createElement('div');
-      d.className = 'rrow' + (this.canMake(r, near) ? '' : ' no');
-      const cost = Object.entries(r.cost).map(([k, v]) => v + ' ' + k).join(' + ');
-      d.innerHTML = '<span class="k">' + (i + 1) + ')</span> ' +
-        (TOOL_DEFS[r.out] ? TOOL_DEFS[r.out].e : ITEM_EMOJI[r.out] || '▪') + ' ' +
-        r.out + (r.n > 1 ? ' ×' + r.n : '') + ' ← ' + cost + (r.table ? ' 🛠️' : '');
-      d.addEventListener('click', () => this.make(i));
-      elCraft.appendChild(d);
+
+    // top: crafting grid -> result, with the recipe list beside it
+    const top = document.createElement('div');
+    top.className = 'ctop';
+    const grid = document.createElement('div');
+    grid.className = 'cgrid';
+    grid.style.gridTemplateColumns = 'repeat(' + this.size + ', var(--slot))';
+    this.grid.forEach((name, i) => {
+      const s = this.slot(name, 1, 'cell');
+      s.addEventListener('click', () => this.clickCell(i, false));
+      s.addEventListener('contextmenu', e => { e.preventDefault(); this.clickCell(i, true); });
+      grid.appendChild(s);
     });
+    const arrow = document.createElement('div');
+    arrow.className = 'carrow';
+    arrow.textContent = '➜';
+    const r = matchRecipe(this.grid, this.size);
+    const res = this.slot(r ? r.out : null, r ? r.n : 0, 'cres' + (r ? ' ready' : ''));
+    res.addEventListener('click', () => this.craftResult());
+    const book = document.createElement('div');
+    book.className = 'cbook';
+    const bt = document.createElement('div');
+    bt.className = 'dim';
+    bt.textContent = 'Recipes';
+    book.appendChild(bt);
+    RECIPES.forEach((rc, i) => {
+      const row = document.createElement('div');
+      const big = rc.w > this.size || rc.h > this.size;
+      row.className = 'rrow' + (this.canMake(rc) ? '' : ' no');
+      row.title = Object.entries(rc.need).map(([k, v]) => v + ' ' + k).join(' + ') +
+        (big ? ' (needs a Crafting Table)' : '');
+      const k = document.createElement('span');
+      k.className = 'k';
+      k.textContent = (i + 1) + ' ';
+      row.append(k, itemIcon(rc.out), document.createTextNode(' ' + rc.out + (big ? ' 🛠️' : '')));
+      row.addEventListener('click', () => this.useRecipe(i));
+      book.appendChild(row);
+    });
+    top.append(grid, arrow, res, book);
+    elCraft.appendChild(top);
+
+    // bottom: your bag (3 rows) and, under a gap, the hotbar blocks
+    const lab = document.createElement('div');
+    lab.className = 'dim';
+    lab.textContent = 'Inventory';
+    elCraft.appendChild(lab);
+    const hotNames = HOTBAR.slice(0, 9).map(id => BLOCK_NAMES[id]);
+    const bagNames = Object.keys(Inv.items).filter(n => Inv.items[n] > 0 && !hotNames.includes(n))
+      .sort((a, b) => Inv.items[b] - Inv.items[a]);
+    const addBagSlot = (parent, name) => {
+      const n = name ? Inv.count(name) : 0;
+      const s = this.slot(n > 0 ? name : null, n, n > 0 && this.held === name ? 'held' : '');
+      if (n > 0) s.addEventListener('click', () => this.pickFromBag(name));
+      parent.appendChild(s);
+    };
+    const bag = document.createElement('div');
+    bag.className = 'cbag';
+    const rows = Math.max(3, Math.ceil(bagNames.length / 9));
+    for (let i = 0; i < rows * 9; i++) addBagSlot(bag, bagNames[i]);
+    const hot = document.createElement('div');
+    hot.className = 'cbag chot';
+    for (const n of hotNames) addBagSlot(hot, n);
+    elCraft.append(bag, hot);
+
     const hint = document.createElement('div');
-    hint.className = 'no';
-    hint.textContent = 'Press 1–9 or tap a row · 🛠️ = needs table';
+    hint.className = 'dim chint';
+    hint.textContent = this.held
+      ? 'Holding ' + this.held + ' — click grid squares to put it in'
+      : 'Click an item, then click grid squares · click the result to craft · C or Esc to close';
     elCraft.appendChild(hint);
   },
 };
@@ -3675,6 +3968,7 @@ elPlay.addEventListener('click', () => {
   }
 });
 document.addEventListener('pointerlockchange', () => {
+  if (Craft.open) return;
   const on = document.pointerLockElement === renderer.domElement;
   if (on && manualLock && CAN_LOCK) manualLock = false;   // real lock arrived late: use it
   if (manualLock) return;
