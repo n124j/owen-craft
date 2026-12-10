@@ -454,6 +454,11 @@ if (IS_TV) CFG.renderDist = 6;
 // so this also self-corrects for TV browsers this UA/media-query sniff misses.
 let manualLock = IS_TOUCH || IS_TV ||
   !(Element.prototype.requestPointerLock && document.exitPointerLock);
+// A desktop with a real mouse can always lock the pointer, even if the first
+// attempt timed out because the page was busy loading the world.
+const CAN_LOCK = !IS_TOUCH && !IS_TV &&
+  !!(Element.prototype.requestPointerLock && document.exitPointerLock) &&
+  !!(window.matchMedia && matchMedia('(pointer: fine)').matches);
 
 /* ================================================================== */
 /*  TEX — procedural pixel-art texture atlas (DataArrayTexture)       */
@@ -1460,6 +1465,31 @@ const ChunkManager = {
     this.remeshAround(ch, idx >>> 12, (idx >>> 8) & 15);
   },
 
+  /** Applies a whole batch of network edits for one chunk with a single remesh. */
+  applyRemoteEdits(cx, cz, map) {
+    const k = this.key(cx, cz);
+    let ed = this.edits.get(k);
+    if (!ed) { ed = new Map(); this.edits.set(k, ed); }
+    const ch = this.store.get(k);
+    let changed = false, x0 = false, x15 = false, z0 = false, z15 = false;
+    for (const key in map) {
+      const idx = +key, id = map[key] | 0;
+      if (!(idx >= 0 && idx <= 65535)) continue;
+      if (ed.get(idx) === id) continue;      // no change (or our own echo)
+      ed.set(idx, id);
+      if (!ch) continue;
+      ch.blocks[idx] = id;
+      changed = true;
+      const lx = idx >>> 12, lz = (idx >>> 8) & 15;
+      if (lx === 0) x0 = true; else if (lx === 15) x15 = true;
+      if (lz === 0) z0 = true; else if (lz === 15) z15 = true;
+    }
+    if (!changed) return;
+    this.buildMesh(ch);
+    const nb = (dx, dz) => { const n = this.store.get(this.key(cx + dx, cz + dz)); if (n) this.buildMesh(n); };
+    if (x0) nb(-1, 0); if (x15) nb(1, 0); if (z0) nb(0, -1); if (z15) nb(0, 1);
+  },
+
   biomeAt(wx, wz) {
     const ch = this.chunkAt(wx, wz);
     return ch ? ch.biomes[((wx & 15) << 4) | (wz & 15)] : 255;
@@ -1735,6 +1765,13 @@ function doPlace() {
 }
 
 window.addEventListener('mousedown', e => {
+  // Playing in fallback mode on a real mouse: this click grabs the pointer
+  // (hides the cursor) instead of breaking a block.
+  if (locked && manualLock && CAN_LOCK && e.target === renderer.domElement &&
+      document.pointerLockElement !== renderer.domElement) {
+    renderer.domElement.requestPointerLock();
+    return;
+  }
   if (e.button === 0) doBreak();
   else if (e.button === 2) doPlace();
 });
@@ -2230,7 +2267,21 @@ const Net = {
     const p = key.split('_');
     const cx = +p[0], cz = +p[1];
     if (!Number.isFinite(cx) || !Number.isFinite(cz)) return;
-    for (const k in map) ChunkManager.applyRemoteEdit(cx, cz, +k, map[k] | 0);
+    // Queued and applied a little each frame (pumpEdits) so joining a world
+    // with lots of saved edits doesn't freeze the page.
+    this.editQ.push([cx, cz, map]);
+  },
+
+  editQ: [],
+  pumpEdits(budgetMs) {
+    if (!this.editQ.length) return;
+    const t0 = performance.now();
+    let n = 0;
+    while (n < this.editQ.length && performance.now() - t0 < budgetMs) {
+      const e = this.editQ[n++];
+      ChunkManager.applyRemoteEdits(e[0], e[1], e[2]);
+    }
+    this.editQ.splice(0, n);
   },
 
   sendChat(text) {
@@ -3462,12 +3513,14 @@ elPlay.addEventListener('click', () => {
         manualLock = true;
         setPlaying(true);
       }
-    }, 1000);
+    }, 2500);   // generous: the first Play click can land while the page is still busy
   }
 });
 document.addEventListener('pointerlockchange', () => {
+  const on = document.pointerLockElement === renderer.domElement;
+  if (on && manualLock && CAN_LOCK) manualLock = false;   // real lock arrived late: use it
   if (manualLock) return;
-  setPlaying(document.pointerLockElement === renderer.domElement);
+  setPlaying(on);
 });
 
 /* --------------------------- main loop --------------------------- */
@@ -3488,6 +3541,7 @@ function frame(now) {
     lastPcx = pcx; lastPcz = pcz; lastEnsure = now;
   }
   ChunkManager.pump();
+  Net.pumpEdits(spawned ? 4 : 10);
   ChunkManager.processMeshes(pcx, pcz, spawned ? 6 : 14);
 
   if (spawned) updatePlayer(dt);
