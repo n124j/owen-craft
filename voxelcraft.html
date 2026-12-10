@@ -2320,6 +2320,16 @@ function makeAvatar(skinIx, name) {
   return g;
 }
 
+/* Single-player mode. build.js flips this to true when it writes
+   voxelcraft-singleplayer.html, so both games share one source file.
+   Solo play skips sign-in and keeps the world and the bag in this
+   browser's localStorage instead of Firebase. */
+const SOLO = false;
+const SoloSave = {
+  get(k) { try { return JSON.parse(localStorage.getItem('owencraft_solo_' + k)); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem('owencraft_solo_' + k, JSON.stringify(v)); } catch (e) {} },
+};
+
 const Net = {
   auth: null, db: null, user: null,
   joined: false, name: '', skin: 0,
@@ -2329,6 +2339,7 @@ const Net = {
   configured() { return !/PASTE|__/.test(String(FIREBASE_CONFIG.apiKey)); },
 
   init() {
+    if (SOLO) { this.startSolo(); return true; }
     if (!this.configured()) return false;
     const app = initializeApp(FIREBASE_CONFIG);
     this.auth = getAuth(app);
@@ -2408,6 +2419,31 @@ const Net = {
       .catch(() => {});
   },
 
+  /** Single-player: no sign-in, saved edits and bag come from localStorage. */
+  startSolo() {
+    this.user = { uid: 'solo' };
+    this.name = 'Player'; this.joined = true;
+    this.joinedAt = performance.now();
+    this.soloEdits = SoloSave.get('edits') || {};
+    for (const key in this.soloEdits) this.onEdits(key, this.soloEdits[key]);
+    Goals.pick();                                      // today's goals first, so saved progress lands on them
+    const v = SoloSave.get('inv');
+    Inv.load(v);
+    if (!v) {                                          // first ever visit
+      Inv.addItem('Planks', 8);
+      Inv.addItem('Bread', 2);
+      Chat.system('🎁 Starter kit: 8 Planks + 2 Bread (press I to see your bag)');
+    }
+    document.getElementById('signoutBtn').style.display = 'none';
+    showPhase('game');
+  },
+
+  soloEdits: null, soloSaveT: 0,
+  saveSoloEdits() {
+    clearTimeout(this.soloSaveT);                      // batch rapid digging into one write
+    this.soloSaveT = setTimeout(() => SoloSave.set('edits', this.soloEdits), 1500);
+  },
+
   onPlayer(uid, d) {
     if (!d || uid === this.user.uid) return;
     let r = this.remote.get(uid);
@@ -2438,7 +2474,7 @@ const Net = {
 
   /** Broadcast own position ~8x/s while moving, heartbeat every 3 s. */
   sendState(now) {
-    if (!this.joined || !spawned) return;
+    if (SOLO || !this.joined || !spawned) return;
     if (now - this.lastSent < 120) return;
     const p = player.pos;
     const st = p.x.toFixed(2) + ',' + p.y.toFixed(2) + ',' + p.z.toFixed(2) + ',' + player.yaw.toFixed(2);
@@ -2458,6 +2494,12 @@ const Net = {
     if (!this.joined) return;
     const cx = wx >> 4, cz = wz >> 4;
     const idx = ((((wx & 15) << 4) | (wz & 15)) << 8) + y;
+    if (SOLO) {
+      const key = cx + '_' + cz;
+      (this.soloEdits[key] || (this.soloEdits[key] = {}))[idx] = id;
+      this.saveSoloEdits();
+      return;
+    }
     update(ref(this.db, 'world/edits/' + cx + '_' + cz), { [idx]: id });
   },
 
@@ -2485,6 +2527,7 @@ const Net = {
 
   sendChat(text) {
     if (!this.joined || !text) return;
+    if (SOLO) { Chat.add({ name: this.name, text: String(text).slice(0, 200), ts: Date.now() }); return; }
     push(ref(this.db, 'arena/chat'),
       { uid: this.user.uid, name: this.name, text: String(text).slice(0, 200), ts: Date.now() });
   },
@@ -3057,9 +3100,10 @@ const Inv = {
     if (!this.dirty || !Net.joined || now - this.lastSave < 4000) return;
     this.lastSave = now;
     this.dirty = false;
-    update(ref(Net.db, 'players/' + Net.user.uid + '/inv'),
-      { items: this.items, picked: this.picked, xp: this.xp, up: this.up,
-        goalDate: Goals.dateKey, goalsProgress: Goals.goals.map(g => g.progress) });
+    const data = { items: this.items, picked: this.picked, xp: this.xp, up: this.up,
+      goalDate: Goals.dateKey, goalsProgress: Goals.goals.map(g => g.progress) };
+    if (SOLO) SoloSave.set('inv', data);
+    else update(ref(Net.db, 'players/' + Net.user.uid + '/inv'), data);
   },
 };
 
@@ -4207,7 +4251,7 @@ function updateHud() {
 function updatePlayerList() {
   elPlayers.textContent = '';
   const title = document.createElement('b');
-  title.textContent = 'Arena — ' + (Net.remote.size + (Net.joined ? 1 : 0)) + ' online';
+  title.textContent = SOLO ? 'Single player' : 'Arena — ' + (Net.remote.size + (Net.joined ? 1 : 0)) + ' online';
   elPlayers.appendChild(title);
   const row = (name, biome, dist, me) => {
     const div = document.createElement('div');
