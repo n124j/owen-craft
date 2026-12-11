@@ -113,6 +113,19 @@ for (const f of ['og-image.svg', 'robots.txt', 'sitemap.xml']) {
   const src = path.join(here, f);
   if (fs.existsSync(src)) fs.copyFileSync(src, path.join(here, 'dist', f));
 }
+// Terms and privacy pages, with the contact address filled in from
+// OWENCRAFT_CONTACT_EMAIL (optional, so a missing value never breaks a deploy).
+const contactEmail = (process.env.OWENCRAFT_CONTACT_EMAIL || '').trim();
+const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const contact = contactEmail
+  ? '<a href="mailto:' + esc(contactEmail) + '">' + esc(contactEmail) + '</a>'
+  : 'the contact details at <a href="https://aipioneerlab.com">aipioneerlab.com</a>';
+if (!contactEmail) console.warn('OWENCRAFT_CONTACT_EMAIL is not set: the terms and privacy pages point to aipioneerlab.com instead.');
+for (const f of ['terms.html', 'privacy.html']) {
+  const page = fs.readFileSync(path.join(here, f), 'utf8').split('__CONTACT__').join(contact);
+  fs.writeFileSync(path.join(here, 'dist', f), page);
+}
+
 // Cloudflare Pages honours this file: never let browsers cache the HTML,
 // so every deploy reaches phones immediately (assets from CDNs still cache).
 fs.writeFileSync(path.join(here, 'dist', '_headers'),

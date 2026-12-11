@@ -37,28 +37,34 @@ world from the same seed, so the database only carries tiny messages.
   "rules": {
     ".read": false,
     ".write": false,
+    "ageOk": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid && !data.exists() && newData.val() === true"
+      }
+    },
     "players": {
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
-        ".write": "auth != null && auth.uid === $uid"
+        ".write": "auth != null && auth.uid === $uid && (root.child('ageOk').child(auth.uid).val() === true || !newData.exists())"
       }
     },
     "arena": {
-      ".read": "auth != null",
+      ".read": "auth != null && root.child('ageOk').child(auth.uid).val() === true",
       "players": {
-        "$uid": { ".write": "auth != null && auth.uid === $uid" }
+        "$uid": { ".write": "auth != null && auth.uid === $uid && root.child('ageOk').child(auth.uid).val() === true" }
       },
       "chat": {
         "$msg": {
-          ".write": "auth != null && !data.exists() && newData.child('uid').val() === auth.uid",
+          ".write": "auth != null && root.child('ageOk').child(auth.uid).val() === true && !data.exists() && newData.child('uid').val() === auth.uid",
           ".validate": "newData.child('text').isString() && newData.child('text').val().length <= 200 && newData.child('name').isString() && newData.child('name').val().length <= 16"
         }
       }
     },
     "world": {
-      ".read": "auth != null",
+      ".read": "auth != null && root.child('ageOk').child(auth.uid).val() === true",
       "edits": {
-        "$chunk": { ".write": "auth != null" }
+        "$chunk": { ".write": "auth != null && root.child('ageOk').child(auth.uid).val() === true" }
       }
     }
   }
@@ -68,7 +74,7 @@ world from the same seed, so the database only carries tiny messages.
 (This same JSON lives in `database.rules.json` at the repo root, so it stays
 version-controlled — copy/paste it into the Rules tab whenever it changes.)
 
-These rules mean: signed-in players can see the shared world (`arena/*` for other
+A player can only reach the shared world after passing the age check, which writes `ageOk/<uid>` = true once and can never be changed. Until then the account can only delete its own data. After that, these rules mean: signed-in players can see the shared world (`arena/*` for other
 players and chat, `world/edits` for block changes), but each player's own
 `players/$uid` data (profile, inventory) is only readable by that player, not by
 everyone else who's signed in. Each player can only write their own

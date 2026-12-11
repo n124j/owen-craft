@@ -117,6 +117,18 @@
   .linkbtn { background:none; border:none; color:#7f95b3; cursor:pointer; font-size:13px;
     text-decoration:underline; margin-top:4px; }
 
+  /* ---------- age check + legal links ---------- */
+  .dobRow { display:flex; gap:8px; }
+  .dobRow select, .dobRow input { font-size:17px; padding:8px 10px; border-radius:6px;
+    border:1px solid #46536b; background:#141b28; color:#fff; outline:none; }
+  #dobMonth { width:140px; }
+  #dobDay { width:72px; }
+  #dobYear { width:96px; }
+  .blockmsg { color:#dfe8f4; font-size:15px; max-width:420px; text-align:center; line-height:1.5; }
+  #legal { position:absolute; left:0; right:0; bottom:14px; text-align:center;
+    font:12px Verdana, sans-serif; color:#7f95b3; }
+  #legal a { color:#9db4d0; }
+
   /* ---------- multiplayer: chat + player list ---------- */
   #chat { position:absolute; left:10px; bottom:14px; width:360px; font:13px/1.5 Consolas, monospace; }
   #chatlog { max-height:180px; overflow-y:auto; display:flex; flex-direction:column;
@@ -296,6 +308,27 @@
     <div id="authErr" class="err"></div>
   </div>
 
+  <div id="phaseAge" class="phase" style="display:none">
+    <div class="panel">
+      <label for="dobMonth">Enter your date of birth</label>
+      <div class="dobRow">
+        <select id="dobMonth"><option value="">Month</option></select>
+        <input id="dobDay" type="number" inputmode="numeric" min="1" max="31" placeholder="Day">
+        <input id="dobYear" type="number" inputmode="numeric" placeholder="Year">
+      </div>
+      <button id="ageBtn" class="bigbtn">Continue</button>
+      <div id="ageErr" class="err"></div>
+      <button id="ageSignout" class="linkbtn">Use a different account</button>
+    </div>
+  </div>
+
+  <div id="phaseBlocked" class="phase" style="display:none">
+    <div class="panel">
+      <div id="blockedMsg" class="blockmsg"></div>
+      <button id="blockedRetry" class="linkbtn" style="display:none">Sign in with a different account</button>
+    </div>
+  </div>
+
   <div id="phaseChar" class="phase" style="display:none">
     <div class="panel">
       <label>Your name</label>
@@ -322,6 +355,8 @@
     <div id="goalMenu" class="sub"></div>
     <button id="signoutBtn" class="linkbtn">Sign out</button>
   </div>
+
+  <div id="legal"><a href="terms.html" target="_blank" rel="noopener">Terms of Service</a> · <a href="privacy.html" target="_blank" rel="noopener">Privacy Policy</a></div>
 </div>
 
 <div id="waterfx"></div>
@@ -369,7 +404,7 @@
 <script type="module">
 import * as THREE from 'three';
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
-import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut }
+import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut, deleteUser }
   from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import { getDatabase, ref, set, update, remove, push, query, limitToLast, get,
          onChildAdded, onChildChanged, onChildRemoved, onDisconnect }
@@ -2331,8 +2366,46 @@ const SoloSave = {
   set(k, v) { try { localStorage.setItem('owencraft_solo_' + k, JSON.stringify(v)); } catch (e) {} },
 };
 
+/* Age check for the online game. After the first Google sign-in each
+   account answers a date-of-birth question once. Only a pass is stored
+   (ageOk/<uid> = true, never the date itself), and the database rules
+   refuse every read and write of the shared world until it exists.
+   Under the minimum age: the account's data and its Firebase sign-in are
+   deleted, and this browser is locked out so another account can't simply
+   try again. School Google accounts (often given to young children) are
+   turned away before the question. None of this applies to single player,
+   which signs no one in and sends nothing to a server. */
+const MIN_AGE = 13;
+const SCHOOL_DOMAINS = [/k12/i, /\.sch\./i, /(^|[.-])schools?([.-]|$)/i];
+const AGE_LOCK = 'owencraft_age_block';
+const AgeGate = {
+  locked() {
+    try { if (localStorage.getItem(AGE_LOCK)) return true; } catch (e) {}
+    return new RegExp('(^|;\\s*)' + AGE_LOCK + '=1').test(document.cookie);
+  },
+  lock() {
+    try { localStorage.setItem(AGE_LOCK, '1'); } catch (e) {}
+    document.cookie = AGE_LOCK + '=1; max-age=31536000; path=/; SameSite=Lax; Secure';
+  },
+  schoolAccount(user) {
+    const domain = String(user.email || '').split('@')[1] || '';
+    return SCHOOL_DOMAINS.some(r => r.test(domain));
+  },
+  /** Age in whole years, or null when the date isn't a real past date. */
+  ageFrom(y, m, d) {
+    const now = new Date();
+    if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return null;
+    if (y < 1900 || y > now.getFullYear() || m < 1 || m > 12 || d < 1) return null;
+    const born = new Date(y, m - 1, d);
+    if (born.getMonth() !== m - 1 || born.getDate() !== d || born > now) return null;
+    let age = now.getFullYear() - y;
+    if (now.getMonth() < m - 1 || (now.getMonth() === m - 1 && now.getDate() < d)) age--;
+    return age;
+  },
+};
+
 const Net = {
-  auth: null, db: null, user: null,
+  auth: null, db: null, user: null, refused: false,
   joined: false, name: '', skin: 0,
   remote: new Map(),                 // uid -> {g, tx,ty,tz,tyaw, name, biome, ts}
   lastSent: 0, lastState: '',
@@ -2377,6 +2450,40 @@ const Net = {
       }
       elAuthErr.textContent = 'Sign-in failed: ' + (e.code || e.message);
     }
+  },
+
+  async ageOk(uid) {
+    return (await get(ref(this.db, 'ageOk/' + uid))).val() === true;
+  },
+
+  async markAgeOk() {
+    await set(ref(this.db, 'ageOk/' + this.user.uid), true);
+  },
+
+  async savedName(uid) {
+    try { return (await get(ref(this.db, 'players/' + uid + '/profile/name'))).val() || ''; }
+    catch (e) { return ''; }
+  },
+
+  /**
+   * Turn an account away. reason: 'age' (answered under MIN_AGE),
+   * 'device' (this browser already failed the check) or 'school'.
+   * An account that never passed the check has its saved data and its
+   * Firebase sign-in deleted; one that passed earlier is only signed out.
+   */
+  async refuse(reason) {
+    this.refused = true;
+    if (reason === 'age') AgeGate.lock();
+    showBlocked(reason);
+    const u = this.user;
+    if (!u) return;
+    let passed = false;
+    try { passed = await this.ageOk(u.uid); } catch (e) {}
+    if (!passed) {
+      try { await remove(ref(this.db, 'players/' + u.uid)); } catch (e) {}
+      try { await deleteUser(u); return; } catch (e) {}   // needs a recent sign-in
+    }
+    try { await signOut(this.auth); } catch (e) {}
   },
 
   async signOutAll() {
@@ -3720,9 +3827,21 @@ const elDeath = document.getElementById('death');
 const elHurtFx = document.getElementById('hurtfx');
 const phases = {
   signin: document.getElementById('phaseSignin'),
+  age: document.getElementById('phaseAge'),
+  blocked: document.getElementById('phaseBlocked'),
   char: document.getElementById('phaseChar'),
   game: document.getElementById('phaseGame'),
 };
+const BLOCKED_TEXT = {
+  age: 'Sorry, you can\'t play OwenCraft Online. You have been signed out and your account details have been removed.',
+  device: 'Sorry, OwenCraft Online can\'t be played on this device.',
+  school: 'School Google accounts can\'t be used for OwenCraft Online. Please sign in with a personal Google account.',
+};
+function showBlocked(reason) {
+  document.getElementById('blockedMsg').textContent = BLOCKED_TEXT[reason];
+  document.getElementById('blockedRetry').style.display = reason === 'school' ? '' : 'none';
+  showPhase('blocked');
+}
 function showPhase(which) {
   for (const k in phases) phases[k].style.display = k === which ? 'flex' : 'none';
 }
@@ -3811,13 +3930,61 @@ let selSkin = 0;
   });
 })();
 
-function uiOnAuth(user) {
-  if (Net.joined) return;                    // already in the arena
-  if (user) {
-    elName.value = (user.displayName || 'Player').slice(0, 16);
-    showPhase('char');
-  } else showPhase('signin');
+async function uiOnAuth(user) {
+  if (Net.joined || Net.refused) return;     // in the arena, or turned away
+  if (!user) {
+    if (AgeGate.locked()) showBlocked('device'); else showPhase('signin');
+    return;
+  }
+  if (AgeGate.locked()) return Net.refuse('device');
+  if (AgeGate.schoolAccount(user)) return Net.refuse('school');
+  let ok;
+  try { ok = await Net.ageOk(user.uid); }
+  catch (e) {
+    elAuthErr.textContent = 'Could not reach the game server: ' + (e.code || e.message);
+    showPhase('signin');
+    return;
+  }
+  if (ok) await showCharPhase(user); else showPhase('age');
 }
+
+// The name box starts with the player's saved game name, never their real
+// Google name, since every other player can see it.
+async function showCharPhase(user) {
+  elName.value = (await Net.savedName(user.uid)).slice(0, 16);
+  showPhase('char');
+}
+
+const elDobMonth = document.getElementById('dobMonth');
+const elDobDay = document.getElementById('dobDay');
+const elDobYear = document.getElementById('dobYear');
+const elAgeErr = document.getElementById('ageErr');
+['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
+ 'September', 'October', 'November', 'December'].forEach((m, i) => {
+  const o = document.createElement('option');
+  o.value = i + 1; o.textContent = m;
+  elDobMonth.appendChild(o);
+});
+for (const el of [elDobDay, elDobYear]) el.addEventListener('keydown', e => e.stopPropagation());
+document.getElementById('ageBtn').addEventListener('click', async e => {
+  const btn = e.currentTarget;
+  const age = AgeGate.ageFrom(Number(elDobYear.value), Number(elDobMonth.value), Number(elDobDay.value));
+  if (age === null) { elAgeErr.textContent = 'Please enter a real date.'; return; }
+  if (age < MIN_AGE) { Net.refuse('age'); return; }
+  btn.disabled = true;
+  elAgeErr.textContent = '';
+  try {
+    await Net.markAgeOk();
+    await showCharPhase(Net.user);
+  } catch (err) {
+    elAgeErr.textContent = 'Could not save: ' + (err.code || err.message);
+  } finally { btn.disabled = false; }
+});
+document.getElementById('ageSignout').addEventListener('click', () => Net.signOutAll());
+document.getElementById('blockedRetry').addEventListener('click', () => {
+  Net.refused = false;
+  showPhase('signin');
+});
 
 document.getElementById('googleBtn').addEventListener('click', () => Net.signIn());
 document.getElementById('signoutBtn').addEventListener('click', () => Net.signOutAll());
