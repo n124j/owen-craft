@@ -2,7 +2,9 @@ FROM node:20-alpine
 
 WORKDIR /app
 
-COPY build.js server.js voxelcraft.html voxelcraft-singleplayer.html ./
+# Copy the whole folder (.dockerignore leaves out .git, .env, dist and docs),
+# so new files that build.js reads, like terms.html, come along automatically.
+COPY . ./
 
 EXPOSE 8000
 
