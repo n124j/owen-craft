@@ -2,28 +2,34 @@
   "rules": {
     ".read": false,
     ".write": false,
+    "ageOk": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid && !data.exists() && newData.val() === true"
+      }
+    },
     "players": {
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
-        ".write": "auth != null && auth.uid === $uid"
+        ".write": "auth != null && auth.uid === $uid && (root.child('ageOk').child(auth.uid).val() === true || !newData.exists())"
       }
     },
     "arena": {
-      ".read": "auth != null",
+      ".read": "auth != null && root.child('ageOk').child(auth.uid).val() === true",
       "players": {
-        "$uid": { ".write": "auth != null && auth.uid === $uid" }
+        "$uid": { ".write": "auth != null && auth.uid === $uid && root.child('ageOk').child(auth.uid).val() === true" }
       },
       "chat": {
         "$msg": {
-          ".write": "auth != null && !data.exists() && newData.child('uid').val() === auth.uid",
+          ".write": "auth != null && root.child('ageOk').child(auth.uid).val() === true && !data.exists() && newData.child('uid').val() === auth.uid",
           ".validate": "newData.child('text').isString() && newData.child('text').val().length <= 200 && newData.child('name').isString() && newData.child('name').val().length <= 16"
         }
       }
     },
     "world": {
-      ".read": "auth != null",
+      ".read": "auth != null && root.child('ageOk').child(auth.uid).val() === true",
       "edits": {
-        "$chunk": { ".write": "auth != null" }
+        "$chunk": { ".write": "auth != null && root.child('ageOk').child(auth.uid).val() === true" }
       }
     }
   }
